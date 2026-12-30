@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<!-- Blocks every network request, so pasted texts cannot leave the page. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<!-- Only scripts stored alongside this page may load (filters.js). All other requests are blocked. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline' 'self' file:">
 <meta name="color-scheme" content="light dark">
 <title>QUIK Filter Tester</title>
 <style>
@@ -110,6 +110,8 @@
   .result.hit { padding: .15rem .7rem; border-radius: 999px; background: var(--good-bg); color: var(--good); font-weight: 600; }
   #suggestions { padding: 1rem; display: grid; grid-template-columns: minmax(0, 1fr); gap: .85rem; }
   #revised, #backup { display: grid; grid-template-columns: minmax(0, 1fr); gap: .85rem; }
+  #problems { padding: .85rem 1rem; border-radius: .75rem; background: var(--bad-bg); color: var(--bad); white-space: pre-line; overflow-wrap: anywhere; }
+  button:disabled { opacity: .5; cursor: default; }
   #note { font-weight: 600; overflow-wrap: anywhere; }
 </style>
 </head>
@@ -120,6 +122,8 @@
     <p class="muted">Paste a text to see whether the current filters would catch it. Everything runs on this device. QUIK exempts saved contacts, so results are for an unknown sender.</p>
   </header>
 
+  <p id="problems" role="alert" hidden></p>
+
   <!-- Spellcheck is off because some browsers send typed text to an online checker. -->
   <textarea id="message" aria-label="Text to test" placeholder="Paste the text here…" spellcheck="false" autocomplete="off"></textarea>
 
@@ -128,9 +132,9 @@
     <button id="clear" type="button">Clear</button>
   </div>
 
-  <label class="check">
+  <label id="optional-row" class="check" hidden>
     <input id="optional" type="checkbox" autocomplete="off">
-    <span>Include optional filter 5 (broader political words)</span>
+    <span id="optional-label"></span>
   </label>
 
   <p id="verdict" class="verdict" role="status"></p>
@@ -138,7 +142,7 @@
   <section id="suggestions" class="card" aria-label="Filter suggestions" hidden>
     <p id="note" role="status"></p>
     <div id="revised">
-      <label for="revised-filter">To make this permanent, replace filter 2 in QUIK with this revised version:</label>
+      <label id="revised-label" for="revised-filter"></label>
       <textarea id="revised-filter" class="code" readonly spellcheck="false"></textarea>
       <div id="backup">
         <p id="backup-question"><strong>Update the backup?</strong></p>
@@ -155,24 +159,9 @@
   <ul id="rows" class="card" aria-label="Results by filter"></ul>
 </main>
 
+<script src="filters.js"></script>
 <script>
 'use strict';
-
-// Patterns are kept exactly as QUIK uses them; toRegExp() adapts them for JavaScript.
-const FILTERS = [
-  { id: 1, name: 'Donation / fundraising',
-    pattern: String.raw`(?is).*(chip\s+in|\bdonate\b|donation|fundraising|matching\s+gift|\d+x[-\s]+match(ed)?|matched\s+\d+x|tax-deductible\s+gift|gifts?\s+(is|are|will\s+be)\s+matched|actblue|winred).*` },
-  { id: 2, name: 'Polls, petitions, organizations',
-    pattern: String.raw`(?is).*(take\s+the\s+poll|official\s+poll|voter\s+survey|sign\s+the\s+petition|petition|super\s+pac|dccc|nrcc|dscc|nrsc|\bmaga\b|dem\s+majorities|dark\s+money|switch\s+parties|dsiwin|demswho|npr\s+funding|voter\s+participation|fight\s+for\s+reform|sierra\s+club|good360|safe\s+horizon|wilderness\s+society|progressaf|voting\s+rights|presidential\s+election|\b(democrats?|republicans?)\b).*` },
-  { id: 3, name: 'Fundraising urgency',
-    pattern: String.raw`(?is).*(midnight\s+deadline|end.of.month\s+deadline).*` },
-  { id: 4, name: 'Politician names',
-    pattern: String.raw`(?is).*\b(obama|biden|clinton|trump|bush|pelosi|mcconnell|schumer|desantis|newsom|ocasio-cortez|aoc|kamala\s+harris|elizabeth\s+warren|bernie\s+sanders|jd\s+vance|j\.d\.\s+vance|ted\s+cruz|marco\s+rubio)\b.*` },
-  { id: 5, name: 'Optional broader words', optional: true,
-    pattern: String.raw`(?is).*\b(campaign|election|ballot|congress|senate)\b.*` },
-  { id: 6, name: 'Stylized letters',
-    pattern: String.raw`(?is).*[\x{1D400}-\x{1D7FF}]{3,}.*` },
-];
 
 const MAX_TERMS = 4;
 const MIN_DOMAIN_LENGTH = 4;
@@ -189,18 +178,49 @@ const NOT_IN_NAMES = new Set((
 ).split(' '));
 const CONNECTORS = new Set(['of', 'the', 'for']);
 
+// QUIK needs the whole message to match, hence the anchors.
 function toRegExp(pattern) {
-  const source = pattern.replace(/^\(\?is\)/, '').replace(/\\x\{/g, '\\u{');
-  // Every pattern starts with ".*", so "^" changes no result. It only stops a
-  // failed match from being retried at each position, which is slow on long texts.
-  return new RegExp('^' + source, 'isu');
+  const [prefix, flags] = pattern.match(/^\(\?([a-z]+)\)/) || ['', ''];
+  if (/[^is]/.test(flags)) throw new Error(`this tester only supports the flags i and s, not ${prefix}`);
+  const source = pattern.slice(prefix.length).replace(/\\x\{/g, '\\u{');
+  return new RegExp(`^(?:${source})$`, flags + 'u');
 }
 
-for (const filter of FILTERS) filter.regex = toRegExp(filter.pattern);
-const filter2 = FILTERS.find(f => f.id === 2);
+// Checks what filters.js provides. Broken filters are reported and left out.
+function loadFilters() {
+  // typeof is safe even when filters.js is missing or failed to parse.
+  if (typeof FILTERS === 'undefined' || !Array.isArray(FILTERS)) {
+    return { filters: [], problems: ['Could not load filters.js. Check that it is in the same folder as this page and has no typing mistake, such as a missing comma, quote or backtick.'] };
+  }
+  const filters = [];
+  const problems = [];
+  FILTERS.forEach((entry, index) => {
+    const label = `Filter ${entry?.id ?? `at position ${index + 1}`}`;
+    try {
+      if (typeof entry?.pattern !== 'string') throw new Error('it has no pattern');
+      filters.push({ ...entry, regex: toRegExp(entry.pattern) });
+    } catch (error) {
+      problems.push(`${label} in filters.js is not being used: ${error.message}`);
+    }
+  });
+  if (!FILTERS.length) problems.push('filters.js contains no filters.');
+  return { filters, problems };
+}
+
+const TERMS_TAIL = ').*';
+const { filters, problems } = loadFilters();
+const optionalFilters = filters.filter(f => f.optional);
+// The filter that "Apply to filters" adds terms to.
+let target = filters.find(f => f.addTermsHere);
+if (target && !target.pattern.endsWith(TERMS_TAIL)) {
+  problems.push(`Filter ${target.id} in filters.js cannot take new terms: its pattern must end with ${TERMS_TAIL}`);
+  target = undefined;
+} else if (!target && filters.length) {
+  problems.push('No usable filter in filters.js has addTermsHere: true, so new terms cannot be added.');
+}
 
 function evaluate(text, includeOptional) {
-  return FILTERS
+  return filters
     .filter(f => !f.optional || includeOptional)
     .map(filter => {
       const match = filter.regex.exec(text);
@@ -276,11 +296,10 @@ function suggestTerms(text) {
     .slice(0, MAX_TERMS);
 }
 
-function addToFilter2(terms) {
-  const tail = ').*';
-  filter2.pattern = filter2.pattern.slice(0, -tail.length) + '|' + terms.join('|') + tail;
-  filter2.regex = toRegExp(filter2.pattern);
-  filter2.revised = true;
+function addToTarget(terms) {
+  target.pattern = target.pattern.slice(0, -TERMS_TAIL.length) + '|' + terms.join('|') + TERMS_TAIL;
+  target.regex = toRegExp(target.pattern);
+  target.revised = true;
 }
 
 /* ---------- Page ---------- */
@@ -300,7 +319,10 @@ function render() {
   const results = evaluate(text, $('optional').checked);
 
   const verdict = $('verdict');
-  if (!text.trim()) {
+  if (!filters.length) {
+    verdict.className = 'verdict';
+    verdict.textContent = 'No filters loaded.';
+  } else if (!text.trim()) {
     verdict.className = 'verdict';
     verdict.textContent = 'Paste a text to see the result.';
   } else if (results.some(r => r.caught)) {
@@ -330,9 +352,9 @@ function hideSuggestions() {
 function showSuggestions(note) {
   $('suggestions').hidden = false;
   $('note').textContent = note;
-  // Once filter 2 has been revised, keep it reachable on every later Apply.
-  $('revised').hidden = !filter2.revised;
-  $('revised-filter').value = filter2.revised ? filter2.pattern : '';
+  // Once the filter has been revised, keep it reachable on every later Apply.
+  $('revised').hidden = !target?.revised;
+  $('revised-filter').value = target?.revised ? target.pattern : '';
   $('backup-question').hidden = false;
   $('backup-buttons').hidden = false;
   $('backup-status').textContent = '';
@@ -356,18 +378,22 @@ function applyToFilters() {
     showSuggestions('Already blocked by the current filters — nothing to add.');
     return;
   }
+  if (!target) {
+    showSuggestions('No filter in filters.js can take new terms.');
+    return;
+  }
   const terms = suggestTerms(text);
   if (!terms.length) {
     showSuggestions('No sender domain or organization name found to add. Send the wording to the maintainer to revise the filter manually.');
     return;
   }
-  addToFilter2(terms);
+  addToTarget(terms);
   render();
-  showSuggestions(`Added to filter 2 in this tester: ${terms.join(', ')}`);
+  showSuggestions(`Added to filter ${target.id} in this tester: ${terms.join(', ')}`);
 }
 
 async function copyBackupMessage() {
-  const message = `Update the backup with this filter 2:\n${filter2.pattern}`;
+  const message = `Update the backup with this filter ${target.id}:\n${target.pattern}`;
   try {
     await navigator.clipboard.writeText(message);
     finishBackup('Copied. Switch to WhatsApp, long-press the message box, tap Paste, and send.');
@@ -383,8 +409,8 @@ async function copyBackupMessage() {
 
 messageBox.addEventListener('input', () => {
   // Status notes describe the previous text; a revised filter stays valid.
-  if (!filter2.revised) hideSuggestions();
-  else if (!$('suggestions').hidden) $('note').textContent = 'Filter 2 has been revised in this tester.';
+  if (!target?.revised) hideSuggestions();
+  else if (!$('suggestions').hidden) $('note').textContent = `Filter ${target.id} has been revised in this tester.`;
   render();
 });
 $('optional').addEventListener('change', render);
@@ -398,6 +424,15 @@ $('clear').addEventListener('click', () => {
 $('backup-yes').addEventListener('click', copyBackupMessage);
 $('backup-no').addEventListener('click', () => finishBackup('Backup left as is.'));
 
+$('problems').textContent = problems.join('\n');
+$('problems').hidden = !problems.length;
+$('apply').disabled = !filters.length;
+$('optional-row').hidden = !optionalFilters.length;
+$('optional-label').textContent = 'Include optional ' +
+  optionalFilters.map(f => `filter ${f.id} (${f.optional === true ? f.name : f.optional})`).join(', ');
+if (target) {
+  $('revised-label').textContent = `To make this permanent, replace filter ${target.id} in QUIK with this revised version. Replace it in filters.js too, so this tester keeps it:`;
+}
 render();
 </script>
 </body>
