@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<!-- Only scripts stored alongside this page may load (filters.js). All other requests are blocked. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline' 'self' file:">
+<!-- The page may only read files from its own site (filters.json). All other requests are blocked. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'">
 <meta name="color-scheme" content="light dark">
 <title>QUIK Filter Tester</title>
 <style>
@@ -109,8 +109,17 @@
   .result { flex: none; font-size: .875rem; color: var(--muted); }
   .result.hit { padding: .15rem .7rem; border-radius: 999px; background: var(--good-bg); color: var(--good); font-weight: 600; }
   #suggestions { padding: 1rem; display: grid; grid-template-columns: minmax(0, 1fr); gap: .85rem; }
-  #revised, #backup { display: grid; grid-template-columns: minmax(0, 1fr); gap: .85rem; }
-  #problems { padding: .85rem 1rem; border-radius: .75rem; background: var(--bad-bg); color: var(--bad); white-space: pre-line; overflow-wrap: anywhere; }
+  #proposal, #filters, #editors { display: grid; grid-template-columns: minmax(0, 1fr); gap: .85rem; }
+  h2 { margin: .5rem 0 0; font-size: 1.2rem; }
+  #save-bar { position: sticky; top: 0; z-index: 1; padding: .6rem 0; background: var(--bg); }
+  #save-status { margin-top: .4rem; font-size: .875rem; overflow-wrap: anywhere; }
+  .editor { padding: .85rem 1rem 1rem; }
+  .editor-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: .5rem; }
+  .editor-head label { font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
+  .editor-head button { flex: none; font-size: .875rem; }
+  .editor textarea { min-height: 4.5rem; max-height: 16rem; field-sizing: content; }
+  .error { margin-top: .4rem; font-size: .875rem; color: var(--bad); overflow-wrap: anywhere; }
+  #problems { padding: .85rem 1rem; border-radius: .75rem; background: var(--bad-bg); color: var(--bad); overflow-wrap: anywhere; }
   button:disabled { opacity: .5; cursor: default; }
   #note { font-weight: 600; overflow-wrap: anywhere; }
 </style>
@@ -124,6 +133,8 @@
 
   <p id="problems" role="alert" hidden></p>
 
+  <p id="verdict" class="verdict" role="status"></p>
+
   <!-- Spellcheck is off because some browsers send typed text to an online checker. -->
   <textarea id="message" aria-label="Text to test" placeholder="Paste the text here…" spellcheck="false" autocomplete="off"></textarea>
 
@@ -132,34 +143,37 @@
     <button id="clear" type="button">Clear</button>
   </div>
 
-  <label id="optional-row" class="check" hidden>
-    <input id="optional" type="checkbox" autocomplete="off">
-    <span id="optional-label"></span>
-  </label>
+  <div id="optional-rows" role="group" aria-label="Optional filters" hidden></div>
 
-  <p id="verdict" class="verdict" role="status"></p>
-
-  <section id="suggestions" class="card" aria-label="Filter suggestions" hidden>
+  <section id="suggestions" class="card" aria-label="Filter suggestion" hidden>
     <p id="note" role="status"></p>
-    <div id="revised">
+    <div id="proposal">
       <label id="revised-label" for="revised-filter"></label>
       <textarea id="revised-filter" class="code" readonly spellcheck="false"></textarea>
-      <div id="backup">
-        <p id="backup-question"><strong>Update the backup?</strong></p>
-        <div id="backup-buttons" class="buttons" role="group" aria-labelledby="backup-question">
-          <button id="backup-yes" class="primary" type="button">Yes</button>
-          <button id="backup-no" type="button">No</button>
-        </div>
-        <p id="backup-status" role="status"></p>
-        <textarea id="backup-message" class="code" aria-label="Backup update message" readonly spellcheck="false" hidden></textarea>
+      <div class="buttons">
+        <button id="update" class="primary" type="button">Update filters</button>
       </div>
     </div>
   </section>
 
   <ul id="rows" class="card" aria-label="Results by filter"></ul>
+
+  <section id="filters" aria-labelledby="filters-heading">
+    <h2 id="filters-heading">Filters</h2>
+    <p class="muted">Edit a pattern to try it on the text above straight away. <span id="save-help"></span></p>
+    <div id="save-bar">
+      <div class="buttons">
+        <button id="save" class="primary" type="button" disabled>Save</button>
+        <button id="load" type="button">Load file</button>
+        <button id="download" type="button" disabled>Download file</button>
+        <input id="file" type="file" accept=".json,application/json,text/plain" aria-label="Filters file" hidden>
+      </div>
+      <p id="save-status" role="status"></p>
+    </div>
+    <div id="editors"></div>
+  </section>
 </main>
 
-<script src="filters.js"></script>
 <script>
 'use strict';
 
@@ -186,46 +200,64 @@ function toRegExp(pattern) {
   return new RegExp(`^(?:${source})$`, flags + 'u');
 }
 
-// Checks what filters.js provides. Broken filters are reported and left out.
-function loadFilters() {
-  // typeof is safe even when filters.js is missing or failed to parse.
-  if (typeof FILTERS === 'undefined' || !Array.isArray(FILTERS)) {
-    return { filters: [], problems: ['Could not load filters.js. Check that it is in the same folder as this page and has no typing mistake, such as a missing comma, quote or backtick.'] };
-  }
-  const filters = [];
-  const problems = [];
-  FILTERS.forEach((entry, index) => {
-    const label = `Filter ${entry?.id ?? `at position ${index + 1}`}`;
-    try {
-      if (typeof entry?.pattern !== 'string') throw new Error('it has no pattern');
-      filters.push({ ...entry, regex: toRegExp(entry.pattern) });
-    } catch (error) {
-      problems.push(`${label} in filters.js is not being used: ${error.message}`);
-    }
-  });
-  if (!FILTERS.length) problems.push('filters.js contains no filters.');
-  return { filters, problems };
-}
+/* ---------- Filter data ---------- */
 
+// The filters are data: they come from the copy saved in this browser or, if there
+// is none, from filters.json. Fields of each filter in the file:
+//   id, name, pattern   pattern is the regex exactly as in QUIK
+//   optional            optional; a short description, or true; gives the filter an on/off checkbox
+//   addTermsHere        optional; true on the filter that receives suggested terms
+const DATA_FILE = 'filters.json';
+const STORAGE_KEY = 'quik-filter-tester.filters';
+const OPTIONAL_KEY = 'quik-filter-tester.optional';
 const TERMS_TAIL = ').*';
-const { filters, problems } = loadFilters();
-const optionalFilters = filters.filter(f => f.optional);
-// The filter that "Apply to filters" adds terms to.
-let target = filters.find(f => f.addTermsHere);
-if (target && !target.pattern.endsWith(TERMS_TAIL)) {
-  problems.push(`Filter ${target.id} in filters.js cannot take new terms: its pattern must end with ${TERMS_TAIL}`);
-  target = undefined;
-} else if (!target && filters.length) {
-  problems.push('No usable filter in filters.js has addTermsHere: true, so new terms cannot be added.');
+
+let filters = [];     // { data, regex, error } for each filter, as shown in the editors
+let savedText = null; // the filters as last saved or loaded; null when never saved
+let included = new Set(); // ids of the optional filters that are switched on
+let proposal = null;  // { filter, pattern, regex } until "Update filters" is pressed
+
+function parseFilters(text) {
+  let list;
+  try {
+    list = JSON.parse(text);
+  } catch (error) {
+    throw new Error(`it is not valid JSON (${error.message})`);
+  }
+  if (!Array.isArray(list) || !list.length) throw new Error('it contains no list of filters');
+  return list.map((entry, index) => {
+    if (typeof entry?.pattern !== 'string') throw new Error(`entry ${index + 1} has no pattern`);
+    return { ...entry, id: entry.id ?? index + 1, name: String(entry.name ?? 'Unnamed') };
+  });
 }
 
-function evaluate(text, includeOptional) {
-  return filters
-    .filter(f => !f.optional || includeOptional)
-    .map(filter => {
-      const match = filter.regex.exec(text);
-      return { filter, caught: match !== null, trigger: (match && match[1]) || '' };
-    });
+function serializeFilters() {
+  return JSON.stringify(filters.map(f => f.data), null, 2) + '\n';
+}
+
+function setPattern(filter, pattern) {
+  filter.data.pattern = pattern.trim();
+  filter.regex = null;
+  filter.error = '';
+  try {
+    if (!filter.data.pattern) throw new Error('The pattern is empty.');
+    filter.regex = toRegExp(filter.data.pattern);
+  } catch (error) {
+    filter.error = error.message;
+  }
+}
+
+function isDirty() {
+  return filters.length > 0 && serializeFilters() !== savedText;
+}
+
+function evaluate(text) {
+  return filters.map(filter => {
+    const regex = proposal?.filter === filter ? proposal.regex : filter.regex;
+    const match = regex && regex.exec(text);
+    const active = !filter.data.optional || included.has(filter.data.id);
+    return { filter, active, caught: Boolean(match), trigger: (match && match[1]) || '' };
+  });
 }
 
 /* ---------- Suggesting terms ---------- */
@@ -296,12 +328,6 @@ function suggestTerms(text) {
     .slice(0, MAX_TERMS);
 }
 
-function addToTarget(terms) {
-  target.pattern = target.pattern.slice(0, -TERMS_TAIL.length) + '|' + terms.join('|') + TERMS_TAIL;
-  target.regex = toRegExp(target.pattern);
-  target.revised = true;
-}
-
 /* ---------- Page ---------- */
 
 const $ = id => document.getElementById(id);
@@ -316,124 +342,446 @@ function element(tag, className, text) {
 
 function render() {
   const text = messageBox.value;
-  const results = evaluate(text, $('optional').checked);
+  const results = evaluate(text);
 
   const verdict = $('verdict');
+  verdict.className = 'verdict';
   if (!filters.length) {
-    verdict.className = 'verdict';
     verdict.textContent = 'No filters loaded.';
   } else if (!text.trim()) {
-    verdict.className = 'verdict';
     verdict.textContent = 'Paste a text to see the result.';
-  } else if (results.some(r => r.caught)) {
-    verdict.className = 'verdict caught';
+  } else if (results.some(r => r.active && r.caught)) {
+    verdict.classList.add('caught');
     verdict.textContent = '✓ Filtered out of your inbox';
   } else {
-    verdict.className = 'verdict passes';
+    verdict.classList.add('passes');
     verdict.textContent = '✕ Would reach your inbox';
   }
 
-  $('rows').replaceChildren(...results.map(({ filter, caught, trigger }) => {
+  $('rows').hidden = !filters.length;
+  $('rows').replaceChildren(...results.map(({ filter, active, caught, trigger }) => {
     const row = document.createElement('li');
     const info = document.createElement('div');
-    info.append(element('div', '', `${filter.id}. ${filter.name}`));
+    info.append(element('div', '', `${filter.data.id}. ${filter.data.name}`));
     if (trigger) info.append(element('div', 'trigger', `Matched “${trigger}”`));
-    row.append(info, element('span', caught ? 'result hit' : 'result', caught ? 'Catches it' : 'No match'));
+    // Optional filters stay listed when off, so an ignored match is not a mystery.
+    const label = filter.error ? 'Invalid pattern'
+      : !active ? (caught ? 'Off, would catch it' : 'Off')
+      : caught ? 'Catches it' : 'No match';
+    row.append(info, element('span', active && caught ? 'result hit' : 'result', label));
     return row;
   }));
   return results;
 }
 
-function hideSuggestions() {
+function setStatus(text) {
+  $('save-status').textContent = text;
+}
+
+function refreshButtons() {
+  $('save').disabled = !filters.length;
+  $('download').disabled = !filters.length;
+  $('apply').disabled = !filters.length;
+}
+
+// Called after any change to a pattern.
+function patternsChanged() {
+  refreshButtons();
+  setStatus(isDirty() ? 'Unsaved changes.' : '');
+  render();
+}
+
+/* ---------- Editors ---------- */
+
+function buildEditor(filter) {
+  const { data } = filter;
+  const id = `pattern-${filters.indexOf(filter)}`;
+  const card = element('div', 'card editor', '');
+  const head = element('div', 'editor-head', '');
+  const label = element('label', '', `${data.id}. ${data.name}`);
+  label.htmlFor = id;
+  const copy = element('button', '', 'Copy');
+  copy.type = 'button';
+  copy.setAttribute('aria-label', `Copy filter ${data.id}`);
+
+  const box = element('textarea', 'code', '');
+  box.id = id;
+  box.value = data.pattern;
+  box.spellcheck = false;
+  box.autocapitalize = 'off';
+  box.setAttribute('autocorrect', 'off');
+  box.setAttribute('autocomplete', 'off');
+  const error = element('p', 'error', '');
+  error.id = `${id}-error`;
+  box.setAttribute('aria-describedby', error.id);
+
+  filter.box = box;
+  filter.showError = () => {
+    error.textContent = filter.error;
+    error.hidden = !filter.error;
+    box.setAttribute('aria-invalid', String(Boolean(filter.error)));
+  };
+  filter.showError();
+
+  box.addEventListener('input', () => {
+    clearSuggestion();
+    setPattern(filter, box.value);
+    filter.showError();
+    patternsChanged();
+  });
+  copy.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(data.pattern);
+      setStatus(`Filter ${data.id} copied.`);
+    } catch {
+      box.focus();
+      box.select();
+      setStatus(`Clipboard access is blocked. Filter ${data.id} is selected: tap Copy in your device's menu.`);
+    }
+  });
+
+  const optionalRow = element('label', 'check', '');
+  const optionalBox = document.createElement('input');
+  optionalBox.type = 'checkbox';
+  optionalBox.checked = Boolean(data.optional);
+  const description = data.optional || true; // kept in case the box is ticked again
+  optionalBox.addEventListener('change', () => {
+    clearSuggestion();
+    if (optionalBox.checked) data.optional = description;
+    else delete data.optional;
+    showOptionalRows();
+    patternsChanged();
+  });
+  optionalRow.append(optionalBox, element('span', '', 'Optional'));
+
+  head.append(label, copy);
+  card.append(head, box, error, optionalRow);
+  return card;
+}
+
+// One on/off checkbox for each optional filter, below the text box.
+function showOptionalRows() {
+  const optional = filters.filter(f => f.data.optional);
+  $('optional-rows').hidden = !optional.length;
+  $('optional-rows').replaceChildren(...optional.map(({ data }) => {
+    const row = element('label', 'check', '');
+    const box = document.createElement('input');
+    box.type = 'checkbox';
+    box.checked = included.has(data.id);
+    box.addEventListener('change', () => {
+      if (box.checked) included.add(data.id);
+      else included.delete(data.id);
+      try {
+        localStorage.setItem(OPTIONAL_KEY, JSON.stringify([...included]));
+      } catch {
+        // Storage is blocked; the choice lasts until the page closes.
+      }
+      render();
+    });
+    const description = data.optional === true ? data.name : data.optional;
+    row.append(box, element('span', '', `Include optional filter ${data.id} (${description})`));
+    return row;
+  }));
+}
+
+function showFilters(list) {
+  clearSuggestion();
+  filters = list.map(data => {
+    const filter = { data };
+    setPattern(filter, data.pattern);
+    return filter;
+  });
+  $('editors').replaceChildren(...filters.map(buildEditor));
+
+  if (included === true) { // saved by a version with one checkbox for all optional filters
+    included = new Set(filters.filter(f => f.data.optional).map(f => f.data.id));
+  }
+  showOptionalRows();
+  $('problems').hidden = true;
+  patternsChanged();
+}
+
+async function saveFilters() {
+  const broken = filters.find(f => f.error);
+  if (broken) {
+    setStatus(`Not saved. Fix filter ${broken.data.id} first: ${broken.error}`);
+    broken.box.scrollIntoView({ block: 'center' });
+    return;
+  }
+  const text = serializeFilters();
+  let inBrowser = true;
+  try {
+    localStorage.setItem(STORAGE_KEY, text);
+    savedText = text;
+  } catch {
+    inBrowser = false;
+  }
+
+  if (!CAN_WRITE_FILES) {
+    setStatus(inBrowser
+      ? `Saved in this browser. This browser cannot write to ${DATA_FILE}; use Download file to get an updated copy.`
+      : 'Not saved: this browser does not allow the page to store data. Use Download file to keep your changes.');
+    return;
+  }
+  const elsewhere = inBrowser ? 'Saved in this browser only' : 'Not saved';
+  try {
+    if (await writeLinkedFile(text)) {
+      savedText = text;
+      setStatus(`Saved to ${linked.handle.name}.`);
+    } else {
+      setStatus(`${elsewhere}: the file was not changed.`);
+    }
+  } catch (error) {
+    setStatus(error.name === 'AbortError'
+      ? `${elsewhere}: no file was chosen.`
+      : `${elsewhere}: the file could not be written (${error.message}). Press Load file to choose it again.`);
+  }
+}
+
+/* ---------- Writing to the filters file ---------- */
+
+// Desktop Chrome and Edge can write to a file the user has chosen. Elsewhere Save
+// uses browser storage only.
+const CAN_WRITE_FILES = 'showSaveFilePicker' in window && 'showOpenFilePicker' in window;
+const FILE_TYPES = [{ description: 'Filters file', accept: { 'application/json': ['.json'] } }];
+
+// The chosen file: { handle, text }, where text is its content as last read or written.
+let linked = null;
+
+// localStorage cannot hold a file handle, so the link is kept in IndexedDB.
+function linkStore(mode, action) {
+  return new Promise((resolve, reject) => {
+    const open = indexedDB.open('quik-filter-tester', 1);
+    open.onupgradeneeded = () => open.result.createObjectStore('link');
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const db = open.result;
+      try {
+        const transaction = db.transaction('link', mode);
+        const request = action(transaction.objectStore('link'));
+        transaction.oncomplete = () => { db.close(); resolve(request.result); };
+        transaction.onabort = () => { db.close(); reject(transaction.error); };
+      } catch (error) {
+        db.close();
+        reject(error);
+      }
+    };
+  });
+}
+
+async function linkFile(handle, text) {
+  linked = { handle, text };
+  try {
+    await linkStore('readwrite', store => store.put(linked, 'file'));
+  } catch {
+    // Still linked until the page closes; Save asks for the file again next time.
+  }
+}
+
+// Returns false if the user decides against changing the file.
+async function writeLinkedFile(text) {
+  let handle = linked?.handle;
+  if (!handle) {
+    handle = await showSaveFilePicker({ suggestedName: DATA_FILE, types: FILE_TYPES });
+  } else {
+    if (await handle.requestPermission({ mode: 'readwrite' }) !== 'granted') return false;
+    let current = null;
+    try {
+      current = await (await handle.getFile()).text();
+    } catch (error) {
+      if (error.name !== 'NotFoundError') throw error; // a deleted file is created again
+    }
+    if (current !== null && current !== linked.text && current !== text &&
+        !confirm(`${handle.name} was changed outside this app. Overwrite it with the filters shown here?`)) return false;
+  }
+  const writer = await handle.createWritable();
+  await writer.write(text);
+  await writer.close();
+  await linkFile(handle, text);
+  return true;
+}
+
+async function chooseFile() {
+  if (!CAN_WRITE_FILES) {
+    $('file').click();
+    return;
+  }
+  try {
+    const [handle] = await showOpenFilePicker({ types: FILE_TYPES });
+    const file = await handle.getFile();
+    if (await loadFile(file)) await linkFile(handle, await file.text());
+  } catch (error) {
+    if (error.name !== 'AbortError') setStatus(`Could not open the file: ${error.message}`);
+  }
+}
+
+// Returns true if the filters from the file are now shown.
+async function loadFile(file) {
+  let list;
+  try {
+    list = parseFilters(await file.text());
+  } catch (error) {
+    setStatus(`Could not load ${file.name}: ${error.message}.`);
+    return false;
+  }
+  if (savedText !== null && isDirty() && !confirm('Replace your unsaved changes with the filters from this file?')) return false;
+  showFilters(list);
+  setStatus(isDirty()
+    ? `Loaded ${filters.length} filters from ${file.name}. Press Save to keep them.`
+    : `Loaded ${filters.length} filters from ${file.name}. They match the saved filters.`);
+  return true;
+}
+
+function downloadFile() {
+  const link = document.createElement('a');
+  const url = URL.createObjectURL(new Blob([serializeFilters()], { type: 'application/json' }));
+  link.href = url;
+  link.download = DATA_FILE;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+/* ---------- Suggestions ---------- */
+
+function clearSuggestion() {
+  proposal = null;
   $('suggestions').hidden = true;
   $('note').textContent = '';
 }
 
-function showSuggestions(note) {
+function showNote(note) {
   $('suggestions').hidden = false;
   $('note').textContent = note;
-  // Once the filter has been revised, keep it reachable on every later Apply.
-  $('revised').hidden = !target?.revised;
-  $('revised-filter').value = target?.revised ? target.pattern : '';
-  $('backup-question').hidden = false;
-  $('backup-buttons').hidden = false;
-  $('backup-status').textContent = '';
-  $('backup-message').hidden = true;
-}
-
-function finishBackup(status) {
-  $('backup-question').hidden = true;
-  $('backup-buttons').hidden = true;
-  $('backup-status').textContent = status;
+  $('proposal').hidden = !proposal;
 }
 
 function applyToFilters() {
+  clearSuggestion();
   const text = messageBox.value;
   const results = render();
   if (!text.trim()) {
-    showSuggestions('Paste a text first.');
+    showNote('Paste a text first.');
     return;
   }
-  if (results.some(r => r.caught && !r.filter.optional)) {
-    showSuggestions('Already blocked by the current filters — nothing to add.');
+  if (results.some(r => r.caught && !r.filter.data.optional)) {
+    showNote('Already blocked by the current filters — nothing to add.');
     return;
   }
+  const target = filters.find(f => f.data.addTermsHere);
   if (!target) {
-    showSuggestions('No filter in filters.js can take new terms.');
+    showNote('No filter is marked "addTermsHere" in the filters file, so there is nowhere to add terms.');
+    return;
+  }
+  const { id, pattern } = target.data;
+  if (target.error || !pattern.endsWith(TERMS_TAIL)) {
+    showNote(`Filter ${id} cannot take new terms: it must be a valid pattern ending with ${TERMS_TAIL}`);
     return;
   }
   const terms = suggestTerms(text);
   if (!terms.length) {
-    showSuggestions('No sender domain or organization name found to add. Send the wording to the maintainer to revise the filter manually.');
+    showNote('No sender domain or organization name found to add. Edit a filter below to catch this wording.');
     return;
   }
-  addToTarget(terms);
+  const revised = pattern.slice(0, -TERMS_TAIL.length) + '|' + terms.join('|') + TERMS_TAIL;
+  proposal = { filter: target, pattern: revised, regex: toRegExp(revised) };
+  $('revised-label').textContent = `Revised filter ${id}. The result already includes it. Press Update filters to put it in your filters:`;
+  $('revised-filter').value = revised;
   render();
-  showSuggestions(`Added to filter ${target.id} in this tester: ${terms.join(', ')}`);
+  showNote(`Suggested for filter ${id}: ${terms.join(', ')}`);
 }
 
-async function copyBackupMessage() {
-  const message = `Update the backup with this filter ${target.id}:\n${target.pattern}`;
-  try {
-    await navigator.clipboard.writeText(message);
-    finishBackup('Copied. Switch to WhatsApp, long-press the message box, tap Paste, and send.');
-  } catch {
-    finishBackup('Clipboard access is blocked. The message below is selected: tap Copy, then paste it into WhatsApp and send.');
-    const box = $('backup-message');
-    box.value = message;
-    box.hidden = false;
-    box.focus();
-    box.setSelectionRange(0, message.length);
-  }
+function updateFilters() {
+  const { filter, pattern } = proposal;
+  clearSuggestion();
+  setPattern(filter, pattern);
+  filter.showError();
+  filter.box.value = pattern;
+  patternsChanged();
+  setStatus(`Filter ${filter.data.id} updated. Press Save to keep it.`);
+  filter.box.scrollIntoView({ block: 'center' });
+  filter.box.scrollTop = filter.box.scrollHeight; // new terms are at the end
 }
+
+/* ---------- Start ---------- */
 
 messageBox.addEventListener('input', () => {
-  // Status notes describe the previous text; a revised filter stays valid.
-  if (!target?.revised) hideSuggestions();
-  else if (!$('suggestions').hidden) $('note').textContent = `Filter ${target.id} has been revised in this tester.`;
+  clearSuggestion();
   render();
 });
-$('optional').addEventListener('change', render);
 $('apply').addEventListener('click', applyToFilters);
 $('clear').addEventListener('click', () => {
   messageBox.value = '';
-  hideSuggestions();
+  clearSuggestion();
   render();
   messageBox.focus();
 });
-$('backup-yes').addEventListener('click', copyBackupMessage);
-$('backup-no').addEventListener('click', () => finishBackup('Backup left as is.'));
+$('update').addEventListener('click', updateFilters);
+$('save').addEventListener('click', saveFilters);
+$('download').addEventListener('click', downloadFile);
+$('load').addEventListener('click', chooseFile);
+$('file').addEventListener('change', async () => {
+  const [file] = $('file').files;
+  if (file) await loadFile(file);
+  $('file').value = ''; // so the same file can be chosen again
+});
+window.addEventListener('beforeunload', event => {
+  if (savedText !== null && isDirty()) event.preventDefault();
+});
 
-$('problems').textContent = problems.join('\n');
-$('problems').hidden = !problems.length;
-$('apply').disabled = !filters.length;
-$('optional-row').hidden = !optionalFilters.length;
-$('optional-label').textContent = 'Include optional ' +
-  optionalFilters.map(f => `filter ${f.id} (${f.optional === true ? f.name : f.optional})`).join(', ');
-if (target) {
-  $('revised-label').textContent = `To make this permanent, replace filter ${target.id} in QUIK with this revised version. Replace it in filters.js too, so this tester keeps it:`;
+async function start() {
+  try {
+    const stored = JSON.parse(localStorage.getItem(OPTIONAL_KEY));
+    included = stored === true || new Set(Array.isArray(stored) ? stored : []);
+  } catch {
+    // Storage is blocked or unreadable; start with optional filters off.
+  }
+  $('save-help').textContent = CAN_WRITE_FILES
+    ? `Save writes your changes to ${DATA_FILE}. The first time, you choose where that file is.`
+    : 'Save keeps your changes in this browser.';
+  if (CAN_WRITE_FILES) {
+    linkStore('readonly', store => store.get('file')).then(link => { linked ??= link ?? null; }, () => {});
+  }
+  refreshButtons();
+  render();
+
+  let problem = '';
+  try {
+    const stored = localStorage.getItem(STORAGE_KEY);
+    if (stored !== null) {
+      const list = parseFilters(stored);
+      savedText = stored;
+      showFilters(list);
+      return;
+    }
+  } catch (error) {
+    problem = `The filters saved in this browser could not be read: ${error.message}. `;
+  }
+
+  let text = null;
+  try {
+    const response = await fetch(DATA_FILE, { cache: 'no-cache' });
+    if (response.ok) text = await response.text();
+  } catch {
+    // Browsers refuse this when the page is opened straight from disk.
+  }
+  if (filters.length) return; // a file was chosen in the meantime
+  if (text === null) {
+    problem += `Press Load file and choose ${DATA_FILE}, then press Save. You only need to do this once in this browser.`;
+  } else {
+    try {
+      const list = parseFilters(text);
+      showFilters(list);
+      savedText = serializeFilters();
+      patternsChanged();
+    } catch (error) {
+      problem += `Could not load ${DATA_FILE}: ${error.message}.`;
+    }
+  }
+  $('problems').textContent = problem;
+  $('problems').hidden = !problem;
 }
-render();
+
+start();
 </script>
 </body>
 </html>
